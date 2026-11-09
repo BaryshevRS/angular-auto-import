@@ -123,10 +123,11 @@ a list gives a reader no way to tell one from an answer.
 
 ## Why the work cannot be wasted
 
-The MCP is a second consumer of the index the extension already runs on. The input
-surface added for `describe_element` improves the editor's own suggestions; reading a project's
-sources improves both. If the agent-facing half finds no audience, the half that is
-already shipping got better anyway.
+The MCP is a second consumer of the indexing and analysis code the extension already
+runs on. It does not share the editor's live index: the standalone process creates its
+own. The input surface added for `describe_element` improves the editor's own
+suggestions; reading a project's sources improves both. If the agent-facing half finds
+no audience, the half that is already shipping got better anyway.
 
 ## State
 
@@ -136,21 +137,112 @@ the `NzWaveDirective` that comes with the button, leaves an already-imported
 `<router-outlet>` alone, and hands back the component with three imports added. First call
 6.5 s — the cold index — and 3 to 10 ms after that, for any of the three.
 
-## Two ways in, one server
+## Native chat tools and MCP: what is actually registered
 
-Over npm as `angular-auto-import-mcp`, for Claude Code, Cursor and anything else that
-reads an `mcp.json`.
+The extension has two ways to expose the same four analysis functions. Native chat
+tools are registered with `vscode.lm.registerTool` and forward requests to the running
+language server. The MCP server exposes those functions over stdio in a separate
+process. These are agent tools, not commands the user must memorize or execute in the
+Command Palette. Both can be invoked automatically by an agent from an ordinary prompt.
 
-Inside VS Code the extension registers the same server itself, through
-`vscode.lm.registerMcpServerDefinitionProvider`. That publishes it to the *editor*, in the
-same registry a user-configured server lands in — not to any one chat extension — so
-whatever asks the editor for tools finds these, and nobody has to install anything.
+`src/lsp/client.ts` currently chooses between them:
 
-Both start one bundle. The editor-facing and agent-facing servers answer from the same
-index, compiler and ts-morph project, so shipping them separately would ship that engine
-twice; `src/main.ts` decides which a process becomes from its arguments, and neither half
-knows the other exists. The VSIX grew by 140 KB rather than seven megabytes, and the npm
-`bin` is a hundred-and-thirty-byte launcher rather than a second copy.
+```ts
+if (!registerAgentTools(context, started)) {
+  registerMcpServer(context);
+}
+```
+
+When native registration succeeds, the extension does **not** register its MCP provider.
+The four native tools appear in the built-in chat's tool picker; there is no
+Angular Auto-Import server contributed by this extension in **MCP: List Servers**.
+MCP is the fallback when native registration is unavailable or fails. This is a policy
+in this extension, not a VS Code requirement: an extension can register an MCP provider
+without first trying native tools.
+
+### Registration in VS Code does not connect every agent in VS Code
+
+Native tools extend VS Code's built-in agent chat, commonly used through GitHub Copilot.
+Registering an MCP server with `vscode.lm.registerMcpServerDefinitionProvider` also makes
+it available to that chat. It does not automatically configure independent agent
+extensions such as Codex, or a Claude Code session running in the editor's terminal.
+Being hosted in the same editor does not make them share tool discovery or MCP clients.
+Choosing a different model in the built-in chat is different from using another agent
+extension with its own tool configuration.
+
+Codex and Claude Code need their own MCP configuration. The standalone server can be
+started from the npm package `angular-auto-import-mcp` or directly from the built
+`dist/server.js` bundle with the `mcp` argument and the appropriate workspace roots.
+Either launches an independent server; neither connects to the running extension.
+There is currently no MCP endpoint or bridge for another agent to reuse this window's
+language server and live index.
+
+Therefore, registering our MCP provider unconditionally would make the server visible
+and manageable as MCP in VS Code, but would not by itself make Codex discover it.
+
+### What native tools give us, and what MCP would need
+
+| Capability | Native extension tools | Our current standalone MCP |
+| --- | --- | --- |
+| Angular analysis | The four functions use the running language server | The same analysis functions use a separate runtime |
+| Index reuse | Reuses the language server's index for the project | Builds its own index when a project is first queried |
+| Active file | If `fromFile` is absent, uses the active file, then the first workspace folder | Requires the agent to supply `fromFile` for project, search and element queries |
+| Unsaved component text in `verify_template` | Currently reads the component's TypeScript file from disk | Also reads that file from disk |
+| Direct editor integration | Can use the VS Code APIs available to the extension | Needs a connection to the extension or cooperation from the client |
+| Setup in the built-in chat | Extension registers the tools | Extension can register the bundled server without a manual config; currently only as fallback |
+| Use by other agents | Requires an adapter to the VS Code tool API | Uses MCP, with configuration in each client |
+
+Native tools can directly read the active editor, selection, unsaved documents and
+diagnostics, and apply edits through VS Code with editor-managed undo and document
+version checks. These are capabilities of the API, not a list of features our four
+tools already implement. In particular, they do not currently use the unsaved
+TypeScript document for template verification or apply the returned component text as
+an editor edit.
+
+A separate MCP process has no direct access to `vscode.window` or the extension's
+in-memory state. MCP does not prevent those integrations: the extension can expose a
+bridge and the MCP server can call it. GitKraken documents such a local connection
+between its CLI and an open GitLens window. We have no equivalent bridge today.
+
+The concrete benefits of our current native path are index reuse and the active-file
+default. A second process and duplicate index are properties of our current standalone
+implementation, not requirements of MCP. A bridge could preserve those benefits while
+exposing MCP; that would be additional implementation work.
+
+### Why another extension might use MCP instead
+
+For the built-in chat, both native tools and MCP tools support automatic invocation and
+selection in the tool picker. MCP is not needed just to make an agent call a function.
+It also supports resources, prompts and other protocol features, but our current server
+registers only the four tools.
+
+GitKraken documents a shared CLI-based MCP server and automatic installation through
+GitLens. Using that existing server in VS Code avoids implementing a second, native tool
+adapter for the same operations. That is an architectural benefit inferred from their
+documented implementation, not a published explanation of the authors' decision.
+It does not mean every agent inside VS Code automatically discovers the server.
+
+For our extension, the native path is a tradeoff in runtime reuse and editor context.
+It does not provide additional Angular analysis functions over MCP, and it does not
+make these functions available to Codex without separate integration.
+
+References:
+
+- [VS Code Language Model Tool API](https://code.visualstudio.com/api/extension-guides/ai/tools)
+- [VS Code MCP developer guide](https://code.visualstudio.com/api/extension-guides/ai/mcp)
+- [Codex and VS Code have separate MCP setup](https://developers.openai.com/learn/docs-mcp#quickstart)
+- [How GitKraken CLI works with GitLens](https://help.gitkraken.com/cli/gk-cli-gitlens-and-gitkraken-desktop/)
+
+## One bundle, separate runtime state
+
+`src/main.ts` chooses the LSP or MCP mode from the process arguments. Both use the same
+bundled compiler and analysis implementation, so packaging the modes together avoids
+shipping that code twice. It does not make two processes share an in-memory index,
+compiler instance or ts-morph project. Native chat tools reach the existing LSP
+process; a standalone MCP process owns separate runtime state.
+
+The VSIX grew by 140 KB rather than seven megabytes, and the npm `bin` is a
+hundred-and-thirty-byte launcher rather than a second copy.
 
 ## Checked against a client
 

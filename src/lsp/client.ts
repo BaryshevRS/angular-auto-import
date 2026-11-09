@@ -90,10 +90,15 @@ export async function startLanguageClient(context: vscode.ExtensionContext): Pro
 
   registerClientCommands(context, started);
 
-  // Two doors to the same four answers. This editor's own tools are the better one: no
-  // second process, and no second index of a workspace this window has already indexed.
-  // The MCP server is offered only where they are refused, which is every editor that
-  // borrows this API surface without implementing it.
+  // Prefer native chat tools here: they reuse this language server's index and can
+  // default to the active editor's file. Our current MCP server starts a separate
+  // process with its own index; that is an implementation choice, not an MCP limit.
+  // Register MCP only if native tool registration is unavailable or fails. When native
+  // registration succeeds, this extension contributes no server to MCP: List Servers.
+  // Both editor registrations serve VS Code's built-in chat; neither automatically
+  // connects independent agents such as Codex or Claude Code. Those need their own MCP
+  // configuration. A bridge to this server could share its index, but does not exist.
+  // See MCP.md for capabilities, discovery limits and the tradeoff behind this fallback.
   if (!registerAgentTools(context, started)) {
     registerMcpServer(context);
   }

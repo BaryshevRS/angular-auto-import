@@ -164,3 +164,4 @@ notes
 # Mutation testing (Stryker)
 .stryker-tmp
 reports
+AGENTS.md
