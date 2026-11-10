@@ -908,6 +908,133 @@ export const PlaygroundBundle = [TestComponent] as const;
       assert.ok(Array.isArray(firstEntry.elements), "Elements should be an array");
       assert.ok(firstEntry.elements.length > 0, "Should have at least one element");
     });
+
+    it("rejects changed template ownership even when the component has no cached file entry", async () => {
+      const componentPath = path.join(testProjectPath, "src", "app", "cache-owner.component.ts");
+      const templatePath = path.join(testProjectPath, "src", "app", "cache-owner.html");
+      fs.writeFileSync(
+        componentPath,
+        '@Component({ selector: "cache-owner", standalone: true, templateUrl: "./cache-owner.html" })\n' +
+          "export class CacheOwnerComponent {}\n"
+      );
+      fs.writeFileSync(templatePath, "<main>Cached</main>\n");
+
+      try {
+        indexer.setProjectRoot(testProjectPath);
+        await indexer.generateFullIndex();
+
+        // Isolate the template-owner check from missingElementFile: without the file entry
+        // only the owner's own source hash can still prove that the cache is stale.
+        const cachedFiles = structuredClone(
+          cacheStore.get<Record<string, FileElementsInfo>>(indexer.workspaceFileCacheKey) ?? {}
+        );
+        delete cachedFiles[componentPath];
+        await cacheStore.set(indexer.workspaceFileCacheKey, cachedFiles);
+
+        const owners = structuredClone(
+          cacheStore.get<Record<string, { componentFilePath: string; sourceHash: string }>>(
+            indexer.workspaceTemplateOwnersCacheKey
+          ) ?? {}
+        );
+        const owner = owners[templatePath];
+        assert.ok(owner, "the external template owner was cached");
+        owners[templatePath] = { ...owner, sourceHash: "changed-while-stopped" };
+        await cacheStore.set(indexer.workspaceTemplateOwnersCacheKey, owners);
+
+        const restored = new AngularIndexer({ cacheStore, ...hostPorts() });
+        restored.setProjectRoot(testProjectPath);
+        try {
+          assert.strictEqual(await restored.loadFromWorkspace(), false);
+          assert.strictEqual(restored.getTemplateOwner(templatePath), undefined);
+        } finally {
+          restored.dispose();
+        }
+      } finally {
+        fs.rmSync(componentPath, { force: true });
+        fs.rmSync(templatePath, { force: true });
+      }
+    });
+
+    it("rejects a missing template-owner component even when its file entry is absent from cache", async () => {
+      const componentPath = path.join(testProjectPath, "src", "app", "missing-owner.component.ts");
+      const templatePath = path.join(testProjectPath, "src", "app", "missing-owner.html");
+      fs.writeFileSync(
+        componentPath,
+        '@Component({ selector: "missing-owner", standalone: true, templateUrl: "./missing-owner.html" })\n' +
+          "export class MissingOwnerComponent {}\n"
+      );
+      fs.writeFileSync(templatePath, "<main>Cached</main>\n");
+
+      try {
+        indexer.setProjectRoot(testProjectPath);
+        await indexer.generateFullIndex();
+
+        const cachedFiles = structuredClone(
+          cacheStore.get<Record<string, FileElementsInfo>>(indexer.workspaceFileCacheKey) ?? {}
+        );
+        delete cachedFiles[componentPath];
+        await cacheStore.set(indexer.workspaceFileCacheKey, cachedFiles);
+        fs.rmSync(componentPath);
+
+        const restored = new AngularIndexer({ cacheStore, ...hostPorts() });
+        restored.setProjectRoot(testProjectPath);
+        try {
+          assert.strictEqual(await restored.loadFromWorkspace(), false);
+          assert.strictEqual(restored.getTemplateOwner(templatePath), undefined);
+        } finally {
+          restored.dispose();
+        }
+      } finally {
+        fs.rmSync(componentPath, { force: true });
+        fs.rmSync(templatePath, { force: true });
+      }
+    });
+
+    it("rejects malformed template-owner records instead of partially restoring them", async () => {
+      const componentPath = path.join(testProjectPath, "src", "app", "valid-owner.component.ts");
+      const templatePath = path.join(testProjectPath, "src", "app", "valid-owner.html");
+      const brokenTemplatePath = path.join(testProjectPath, "src", "app", "broken-owner.html");
+      fs.writeFileSync(
+        componentPath,
+        '@Component({ selector: "valid-owner", standalone: true, templateUrl: "./valid-owner.html" })\n' +
+          "export class ValidOwnerComponent {}\n"
+      );
+      fs.writeFileSync(templatePath, "<main>Cached</main>\n");
+
+      try {
+        indexer.setProjectRoot(testProjectPath);
+        await indexer.generateFullIndex();
+        const validOwners = structuredClone(
+          cacheStore.get<Record<string, unknown>>(indexer.workspaceTemplateOwnersCacheKey) ?? {}
+        );
+        const validOwner = validOwners[templatePath];
+        assert.ok(validOwner, "the valid owner was cached");
+
+        const malformed: unknown[] = [
+          "legacy-owner-string",
+          { sourceHash: "missing-component-path" },
+          { componentFilePath: componentPath },
+          { componentFilePath: componentPath, sourceHash: 42 },
+        ];
+        for (const broken of malformed) {
+          await cacheStore.set(indexer.workspaceTemplateOwnersCacheKey, {
+            [templatePath]: validOwner,
+            [brokenTemplatePath]: broken,
+          });
+          const restored = new AngularIndexer({ cacheStore, ...hostPorts() });
+          restored.setProjectRoot(testProjectPath);
+          try {
+            assert.strictEqual(await restored.loadFromWorkspace(), false);
+            assert.strictEqual(restored.getTemplateOwner(templatePath), undefined, "the valid prefix is cleared too");
+          } finally {
+            restored.dispose();
+          }
+        }
+      } finally {
+        fs.rmSync(componentPath, { force: true });
+        fs.rmSync(templatePath, { force: true });
+      }
+    });
   });
 
   describe("Module resolution through tsconfig paths", () => {
