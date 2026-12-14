@@ -62,7 +62,7 @@ export interface TemplateProject {
     /** Every element under a selector prefix; an empty prefix is the whole index. */
     searchWithSelectors(prefix: string): Array<{ selector: string; element: AngularElementData }>;
   };
-  resolveImportPath(targetModulePathNoExt: string, currentFilePath: string): Promise<string>;
+  resolveImportPath(targetModulePathNoExt: string, currentFilePath: string, exportName: string): Promise<string>;
 }
 
 export interface VerifyTemplateRequest {
@@ -104,9 +104,7 @@ export async function verifyTemplate(request: VerifyTemplateRequest): Promise<Te
   // import from is the answer the compiler's own error cannot give, so it is resolved
   // here rather than handed over half-done.
   const specifier = (element: AngularElementData): Promise<string> =>
-    resolveElementImportPath(element, componentPath, runtime.rootPath, (modulePath, fromFile) =>
-      runtime.resolveImportPath(modulePath, fromFile)
-    );
+    resolveElementImportPath(element, componentPath, runtime.rootPath, runtime.resolveImportPath.bind(runtime));
 
   const problems: TemplateProblem[] = [];
   const toImport: AngularElementData[] = [];

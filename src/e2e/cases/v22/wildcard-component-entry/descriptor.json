@@ -1,0 +1,43 @@
+{
+  "case": "wildcard-component-entry",
+  "componentPath": "apps/angular-demo/src/app/wildcard-component-entry/wildcard-component-entry.component.ts",
+  "templatePath": "apps/angular-demo/src/app/wildcard-component-entry/wildcard-component-entry.component.html",
+  "diagnostics": [
+    {
+      "code": "missing-component-import:fixture-kit-icon",
+      "severity": "Warning",
+      "source": "angular-auto-import",
+      "startLine": 0,
+      "startCharacter": 0,
+      "endLine": 0,
+      "endCharacter": 18
+    },
+    {
+      "code": "missing-component-import:fixture-kit-shadow",
+      "severity": "Warning",
+      "source": "angular-auto-import",
+      "startLine": 1,
+      "startCharacter": 0,
+      "endLine": 1,
+      "endCharacter": 20
+    }
+  ],
+  "quickfixes": [
+    {
+      "diagnosticCode": "missing-component-import:fixture-kit-icon",
+      "title": "⟐ Import FixtureKitIconModule from '@fixture/kit/components/icon'",
+      "expectedImport": {
+        "className": "FixtureKitIconModule",
+        "moduleSpecifier": "@fixture/kit/components/icon"
+      }
+    },
+    {
+      "diagnosticCode": "missing-component-import:fixture-kit-shadow",
+      "title": "⟐ Import FixtureKitShadowModule from '@fixture/kit/components/shadow/shadow.module'",
+      "expectedImport": {
+        "className": "FixtureKitShadowModule",
+        "moduleSpecifier": "@fixture/kit/components/shadow/shadow.module"
+      }
+    }
+  ]
+}

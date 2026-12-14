@@ -16,10 +16,10 @@
   "quickfixes": [
     {
       "diagnosticCode": "missing-component-import:lib-wild-beacon",
-      "title": "⟐ Import WildBeaconComponent from '../../../../libs/wild/beacon/src/beacon.component'",
+      "title": "⟐ Import WildBeaconComponent from '../../../../libs/wild/beacon/src'",
       "expectedImport": {
         "className": "WildBeaconComponent",
-        "moduleSpecifier": "../../../../libs/wild/beacon/src/beacon.component"
+        "moduleSpecifier": "../../../../libs/wild/beacon/src"
       }
     }
   ]

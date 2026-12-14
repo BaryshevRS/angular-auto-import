@@ -260,6 +260,52 @@ describe("LSP protocol regressions", function () {
   });
 
   describe("changes on disk", () => {
+    it("only recognizes a module's export alias from the right file and notices when it becomes type-only", async () => {
+      const root = path.join(sandbox, "shop");
+      await writeProject(root);
+      const dir = path.join(root, "src");
+      const cardPath = path.join(dir, "card.component.ts");
+      const modulePath = path.join(dir, "cards.module.ts");
+      const templatePath = path.join(dir, "host.component.html");
+      const card = component("ShopCard", "shop-card");
+      const alias = "{ ShopCard as LegacyCard }";
+      const moduleSource = (from: string) => `
+import { NgModule } from "@angular/core";
+import { LegacyCard } from "${from}";
+@NgModule({ imports: [LegacyCard], exports: [LegacyCard] })
+export class CardsModule {}`;
+
+      await fs.writeFile(cardPath, `${card}\nexport ${alias};\n`);
+      await fs.writeFile(path.join(dir, "other.component.ts"), component("LegacyCard", "shop-other"));
+      await fs.writeFile(modulePath, moduleSource("./other.component"));
+      await fs.writeFile(
+        path.join(dir, "host.component.ts"),
+        `import { CardsModule } from "./cards.module";\n${host("host.component.html").replace("imports: []", "imports: [CardsModule]")}`
+      );
+      await fs.writeFile(templatePath, "<shop-card></shop-card>");
+
+      const live = await startHarness({ workspaceRoots: [root] });
+      harness = live;
+      await live.waitForProjects();
+      await live.open(templatePath, "<shop-card></shop-card>", "html");
+      const missing = ["missing-component-import:shop-card"];
+      assert.deepStrictEqual(await diagnosticCodes(live, templatePath), missing);
+
+      const changeFile = async (file: string, text: string) => {
+        await fs.writeFile(file, text);
+        await live.client.sendNotification(DidChangeWatchedFilesNotification.type, {
+          changes: [{ uri: live.uri(file), type: FileChangeType.Changed }],
+        });
+      };
+
+      await changeFile(modulePath, moduleSource("./card.component"));
+      await waitFor(async () => (await diagnosticCodes(live, templatePath)).length === 0);
+
+      await changeFile(cardPath, `${card}\nexport type ${alias};\n`);
+      await waitFor(async () => (await diagnosticCodes(live, templatePath)).includes(missing[0]));
+      assert.deepStrictEqual(await diagnosticCodes(live, templatePath), missing);
+    });
+
     it("indexes a component created after the project was scanned", async () => {
       const root = path.join(sandbox, "shop");
       await writeProject(root);

@@ -11,6 +11,8 @@ import * as assert from "node:assert";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { Project } from "ts-morph";
+import type { ImportModuleSpecifierPreference } from "../../core/settings";
 import { TsConfigResolver } from "../../core/tsconfig";
 import type { ProcessedTsConfig } from "../../types";
 
@@ -559,12 +561,13 @@ describe("TsConfigResolver", function () {
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.writeFileSync(file, text);
     };
-    const resolve = (target: string, preference?: "relative") =>
+    const resolve = (target: string, preference?: "relative", exportName?: string) =>
       TsConfigHelper.resolveImportPath(
         path.join(root, target),
         path.join(root, "src/app/pages/home.component.ts"),
         root,
-        preference
+        preference,
+        exportName ? { name: exportName, project: new Project({ skipAddingFilesFromTsConfig: true }) } : undefined
       );
 
     beforeEach(() => {
@@ -598,6 +601,12 @@ describe("TsConfigResolver", function () {
       assert.strictEqual(await resolve("src/app/core/internal"), "../core/internal");
     });
 
+    it("does not use a configured barrel alias that exports a different declaration of the class", async () => {
+      write("src/app/core/legacy.ts", "export class Logger {}\n");
+      write("src/app/core/index.ts", "export * from './logger';\nexport { Logger } from './legacy';\n");
+      assert.strictEqual(await resolve("src/app/core/logger", undefined, "Logger"), "../core/logger");
+    });
+
     it("does not count a re-export that is commented out", async () => {
       assert.strictEqual(await resolve("src/app/core/legacy"), "../core/legacy");
     });
@@ -608,7 +617,7 @@ describe("TsConfigResolver", function () {
     });
 
     it("writes a relative path when relative is preferred, even where the alias is shorter", async () => {
-      assert.strictEqual(await resolve("src/app/core/logger", "relative"), "../core/logger");
+      assert.strictEqual(await resolve("src/app/core/logger", "relative", "Logger"), "../core");
     });
 
     it("reads the aliases again once a project's cache is cleared", async () => {
@@ -621,6 +630,99 @@ describe("TsConfigResolver", function () {
       TsConfigHelper.clearCache(root);
 
       assert.strictEqual(await resolve("src/app/core/logger"), "@kernel");
+    });
+  });
+
+  describe("wildcard aliases and directory entry points", () => {
+    let root: string;
+    let project: Project;
+    const write = (relative: string, text: string) => {
+      const file = path.join(root, relative);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, text);
+    };
+    const resolve = (
+      target: string,
+      from = "libs/kit/components/empty/empty.component.ts",
+      preference: ImportModuleSpecifierPreference = "non-relative"
+    ) =>
+      TsConfigHelper.resolveImportPath(path.join(root, target), path.join(root, from), root, preference, {
+        name: target.endsWith("/private") ? "Private" : "DctSvgModule",
+        project,
+      });
+
+    beforeEach(() => {
+      root = fs.mkdtempSync(path.join(os.tmpdir(), "aai-wildcard-barrel-"));
+      write(
+        "tsconfig.base.json",
+        JSON.stringify({
+          compilerOptions: {
+            baseUrl: ".",
+            moduleResolution: "node",
+            paths: {
+              "@mds/ng-uikit": ["libs/kit/index"],
+              "@mds/ng-uikit/*": ["libs/kit/*"],
+            },
+          },
+        })
+      );
+      write("libs/kit/components/svg/index.ts", "export * from './svg.module';\n");
+      write("libs/kit/components/svg/svg.module.ts", "export class DctSvgModule {}\n");
+      write("libs/kit/components/svg/private.ts", "export class Private {}\n");
+      project = new Project({
+        tsConfigFilePath: path.join(root, "tsconfig.base.json"),
+        skipAddingFilesFromTsConfig: true,
+      });
+    });
+    afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
+
+    it("uses the component entry point when it exports the module", async () => {
+      assert.strictEqual(await resolve("libs/kit/components/svg/svg.module"), "@mds/ng-uikit/components/svg");
+    });
+    it("uses the shorter relative entry point for shortest, like the TypeScript auto-import", async () => {
+      assert.strictEqual(await resolve("libs/kit/components/svg/svg.module", undefined, "shortest"), "../svg");
+      assert.strictEqual(await resolve("libs/kit/components/svg/svg.module", undefined, "relative"), "../svg");
+    });
+
+    it("keeps the explicit file when the short path resolves to a file beside the entry point", async () => {
+      write("libs/kit/components/svg.ts", "export class Unrelated {}\n");
+      assert.strictEqual(
+        await resolve("libs/kit/components/svg/svg.module"),
+        "@mds/ng-uikit/components/svg/svg.module"
+      );
+      assert.strictEqual(
+        await resolve("libs/kit/components/svg/svg.module", undefined, "shortest"),
+        "../svg/svg.module"
+      );
+    });
+    it("does not use an entry point for a file it does not export", async () => {
+      assert.strictEqual(await resolve("libs/kit/components/svg/private"), "@mds/ng-uikit/components/svg/private");
+    });
+    it("keeps the explicit file when a type export shadows the class exported as a value", async () => {
+      write(
+        "libs/kit/components/svg/index.ts",
+        "export * from './svg.module';\nexport type { DctSvgModule } from './svg.module';\n"
+      );
+      assert.strictEqual(
+        await resolve("libs/kit/components/svg/svg.module"),
+        "@mds/ng-uikit/components/svg/svg.module"
+      );
+    });
+    it("does not import a component through its own entry point", async () => {
+      assert.strictEqual(
+        await resolve("libs/kit/components/svg/svg.module", "libs/kit/components/svg/other.ts"),
+        "@mds/ng-uikit/components/svg/svg.module"
+      );
+    });
+    it("does not infer a value export from a named or type-only re-export", async () => {
+      write(
+        "libs/kit/components/svg/index.ts",
+        "export { Other } from './svg.module';\nexport type * from './svg.module';\n"
+      );
+      assert.strictEqual(
+        await resolve("libs/kit/components/svg/svg.module"),
+        "@mds/ng-uikit/components/svg/svg.module"
+      );
     });
   });
 

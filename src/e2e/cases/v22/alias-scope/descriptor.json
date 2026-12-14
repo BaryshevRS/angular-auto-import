@@ -33,10 +33,10 @@
     },
     {
       "diagnosticCode": "missing-component-import:app-wild-beacon",
-      "title": "⟐ Import WildBeaconComponent from './wild/beacon/beacon.component'",
+      "title": "⟐ Import WildBeaconComponent from './wild/beacon'",
       "expectedImport": {
         "className": "WildBeaconComponent",
-        "moduleSpecifier": "./wild/beacon/beacon.component"
+        "moduleSpecifier": "./wild/beacon"
       }
     }
   ]

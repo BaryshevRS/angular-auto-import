@@ -52,6 +52,12 @@
       "@shared/*": [
         "libs/shared-scope/*"
       ],
+      "@fixture/kit": [
+        "libs/wildcard-kit/index"
+      ],
+      "@fixture/kit/*": [
+        "libs/wildcard-kit/*"
+      ],
       "@wild/*": [
         "apps/angular-demo/src/app/alias-scope/wild/*/index.ts"
       ]

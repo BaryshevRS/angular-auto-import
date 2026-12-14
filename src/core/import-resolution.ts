@@ -13,7 +13,11 @@ import type { AngularElementData } from "../types";
 import { switchFileType } from "../utils/path";
 
 /** Resolves an absolute module path, without extension, to this project's specifier. */
-export type ModulePathResolver = (targetModulePathNoExt: string, currentFilePath: string) => Promise<string>;
+export type ModulePathResolver = (
+  targetModulePathNoExt: string,
+  currentFilePath: string,
+  exportName: string
+) => Promise<string>;
 
 /**
  * Resolves the specifier to import an element from.
@@ -34,5 +38,9 @@ export function resolveElementImportPath(
   }
 
   const absoluteTargetModulePath = path.join(projectRootPath, element.path);
-  return resolveModulePath(switchFileType(absoluteTargetModulePath, ""), componentFilePath);
+  return resolveModulePath(
+    switchFileType(absoluteTargetModulePath, ""),
+    componentFilePath,
+    element.exportingModuleName || element.name
+  );
 }

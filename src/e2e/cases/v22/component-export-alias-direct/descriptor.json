@@ -1,0 +1,8 @@
+{
+  "case": "component-export-alias-direct",
+  "componentPath": "apps/angular-demo/src/app/component-export-alias/direct.component.ts",
+  "templatePath": "apps/angular-demo/src/app/component-export-alias/direct.component.html",
+  "preserveImports": true,
+  "diagnostics": [],
+  "quickfixes": []
+}

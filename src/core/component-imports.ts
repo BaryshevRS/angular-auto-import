@@ -11,6 +11,7 @@ import {
   type ArrayLiteralExpression,
   type ClassDeclaration,
   type Expression,
+  type ImportDeclaration,
   type SourceFile,
   SyntaxKind,
 } from "ts-morph";
@@ -19,6 +20,7 @@ import type { AngularElementData } from "../types";
 import { normalizePath } from "../utils/path";
 import type { BundleEntry } from "./element-index";
 import {
+  exportAliasKey,
   type ModuleExportEntries,
   type ModuleImportOrigin,
   sameModuleDeclaration,
@@ -227,15 +229,26 @@ export class ComponentImports {
       // What the file calls it says nothing about what it is: `imports: [Card]` after
       // `import { CardComponent as Card }` is the element, imported under another name.
       const binding = this.bindingFor(sourceFile, entry.getText().trim());
-      if (binding.specifier === undefined || !wanted.has(binding.importedName)) {
+      if (binding.specifier === undefined) {
         continue;
       }
-      if (this.namesTheElementsOwnModule(binding, element, sourceFile)) {
+      if (
+        this.importsLocalExportAlias(binding, element) ||
+        (wanted.has(binding.importedName) && this.namesTheElementsOwnModule(binding, element, sourceFile))
+      ) {
         return true;
       }
     }
 
     return false;
+  }
+
+  private importsLocalExportAlias(binding: ModuleBinding, element: AngularElementData): boolean {
+    if (!element.isStandalone || !element.absolutePath || !element.exportAliases?.includes(binding.importedName)) {
+      return false;
+    }
+    const file = binding.resolveAbsolutePath?.();
+    return file !== undefined && normalizePath(file) === normalizePath(element.absolutePath);
   }
 
   /**
@@ -416,7 +429,21 @@ export class ComponentImports {
       return true;
     }
 
-    return false;
+    return this.moduleSuppliesLocalExportAlias(binding, element, index);
+  }
+
+  private moduleSuppliesLocalExportAlias(
+    binding: ModuleBinding,
+    element: AngularElementData,
+    index: ModuleExportsIndex
+  ): boolean {
+    const { absolutePath, exportAliases } = element;
+    if (!absolutePath || !exportAliases?.length) {
+      return false;
+    }
+    const entries = index.getModuleEntries?.(binding.importedName);
+    const aliases = entries && selectModuleEntry(entries, binding)?.expandedAliasExports;
+    return aliases !== undefined && exportAliases.some((name) => aliases.has(exportAliasKey(absolutePath, name)));
   }
 }
 
@@ -475,20 +502,27 @@ function readBinding(sourceFile: SourceFile, localName: string): ModuleBinding {
       return {
         importedName: named.getName(),
         specifier: declaration.getModuleSpecifierValue(),
-        resolveAbsolutePath: () => {
-          try {
-            return declaration.getModuleSpecifierSourceFile()?.getFilePath();
-          } catch {
-            // The specifier names nothing this project can resolve.
-            return undefined;
-          }
-        },
+        resolveAbsolutePath: lazyImportPath(declaration),
       };
     }
   }
 
   // Not imported here: declared in this file, or not imported at all.
   return { importedName: localName };
+}
+
+function lazyImportPath(declaration: ImportDeclaration): () => string | undefined {
+  let resolvedPath: string | null | undefined;
+  return () => {
+    if (resolvedPath === undefined) {
+      try {
+        resolvedPath = declaration.getModuleSpecifierSourceFile()?.getFilePath() ?? null;
+      } catch {
+        resolvedPath = null;
+      }
+    }
+    return resolvedPath ?? undefined;
+  };
 }
 
 /**

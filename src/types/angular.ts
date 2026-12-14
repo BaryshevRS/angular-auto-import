@@ -20,6 +20,8 @@ export interface ComponentInfo {
    * The name of the component class.
    */
   name: string;
+  /** Other value export names for this class in its declaring file. */
+  exportAliases?: string[];
   /**
    * The CSS selector for the component.
    */
@@ -118,6 +120,8 @@ interface AngularElementDataOptions {
   path: string;
   /** The name of the element's class. */
   name: string;
+  /** Other value export names in the element's own source file. */
+  exportAliases?: string[];
   /** The type of the element. */
   type: AngularElementType;
   /** The original selector of the element. */
@@ -148,6 +152,7 @@ interface AngularElementDataOptions {
 export class AngularElementData {
   public readonly path: string;
   public readonly name: string;
+  public readonly exportAliases?: string[];
   public readonly type: AngularElementType;
   public readonly originalSelector: string;
   public readonly selectors: string[];
@@ -167,6 +172,7 @@ export class AngularElementData {
   constructor(options: AngularElementDataOptions) {
     this.path = options.path;
     this.name = options.name;
+    this.exportAliases = options.exportAliases;
     this.type = options.type;
     this.originalSelector = options.originalSelector;
     this.selectors = options.selectors;

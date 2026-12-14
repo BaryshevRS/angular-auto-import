@@ -156,11 +156,7 @@ describe("Settings", function () {
 
       await change("importModuleSpecifier", "shortest");
 
-      const relativeDiagnostics = await waitForDiagnosticsToStabilize(templateUri, DIAGNOSTIC_SOURCE, 30000, 500, 1);
-      assert.ok(
-        relativeDiagnostics.some((diagnostic) => String(diagnostic.code) === diagnosticCode),
-        `Expected ${diagnosticCode} before applying the shortest quick fix`
-      );
+      const relativeDiagnostics = await waitForDiagnosticCode(diagnosticCode);
 
       let relativeAction: vscode.CodeAction | undefined;
       let relativeTitles: string[] = [];
@@ -188,11 +184,7 @@ describe("Settings", function () {
       await replaceFixture(componentUri, originalComponent);
       await vscode.window.showTextDocument(template, { preview: false });
 
-      const aliasDiagnostics = await waitForDiagnosticsToStabilize(templateUri, DIAGNOSTIC_SOURCE, 30000, 500, 1);
-      assert.ok(
-        aliasDiagnostics.some((diagnostic) => String(diagnostic.code) === diagnosticCode),
-        `Expected ${diagnosticCode} to return after restoring the component fixture`
-      );
+      const aliasDiagnostics = await waitForDiagnosticCode(diagnosticCode);
 
       await change("importModuleSpecifier", "non-relative");
 
@@ -241,6 +233,21 @@ describe("Settings", function () {
   /** Our diagnostics on the fixture, as the editor currently holds them. */
   function ours(): vscode.Diagnostic[] {
     return vscode.languages.getDiagnostics(templateUri).filter((diagnostic) => diagnostic.source === DIAGNOSTIC_SOURCE);
+  }
+
+  /** After rewriting the template, VS Code can still show the previous diagnostic. */
+  async function waitForDiagnosticCode(code: string): Promise<vscode.Diagnostic[]> {
+    let matching: vscode.Diagnostic[] = [];
+    assert.ok(
+      await settleUntil(() => {
+        matching = ours().filter((diagnostic) => String(diagnostic.code) === code);
+        return matching.length > 0;
+      }),
+      `Expected ${code}, saw ${ours()
+        .map((diagnostic) => String(diagnostic.code))
+        .join(", ")}`
+    );
+    return matching;
   }
 
   /** Changes one setting the way a user does, and remembers to put it back. */

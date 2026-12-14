@@ -281,7 +281,7 @@ export class AngularIndexer {
 
   private async updateFileIndex(
     filePath: string,
-    options: { force?: boolean; save?: boolean; modules?: boolean } = {}
+    options: { force?: boolean; save?: boolean; modules?: boolean; deferAliasExpansion?: boolean } = {}
   ): Promise<void> {
     await this.projectFileIndexer.updateFileIndex(filePath, options);
   }
@@ -391,7 +391,7 @@ export class AngularIndexer {
         const batch = componentFiles.slice(i, i + batchSize);
         // Sequentially process files in a batch to avoid overwhelming ts-morph or fs.
         for (const filePath of batch) {
-          await this.updateFileIndex(filePath);
+          await this.updateFileIndex(filePath, { deferAliasExpansion: true });
         }
         this.logger.info(
           `AngularIndexer (${path.basename(this.projectRootPath)}): Indexed component batch ${
@@ -513,12 +513,23 @@ export class AngularIndexer {
   private expandAllModuleExports(): void {
     this.logger.info(`[AngularIndexer] Starting module export expansion for ${this.index.moduleExports.size} modules`);
 
+    const aliasNames = new Set(
+      [...this.index.files.values()].flatMap(({ elements }) =>
+        elements.flatMap((element) => element.exportAliases ?? [])
+      )
+    );
+
     // Expansion reads direct exports and writes `expanded`, never the other way round,
     // so running it again after a module changes produces the current answer.
     for (const [moduleName, entries] of this.index.moduleExports) {
       for (const [importPath, entry] of entries) {
-        const expandedExports = this.index.expandModuleExports(moduleName, entry, new Set<string>(), (fromFile, spec) =>
-          this.resolveModuleSpecifier(fromFile, spec)
+        const aliases = aliasNames.size ? { names: aliasNames, exports: new Set<string>() } : undefined;
+        const expandedExports = this.index.expandModuleExports(
+          moduleName,
+          entry,
+          new Set<string>(),
+          (fromFile, spec) => this.resolveModuleSpecifier(fromFile, spec),
+          aliases
         );
 
         this.logger.debug(
@@ -526,6 +537,7 @@ export class AngularIndexer {
         );
 
         entry.expanded = expandedExports;
+        entry.expandedAliasExports = aliases?.exports.size ? aliases.exports : undefined;
       }
     }
 

@@ -56,7 +56,7 @@ export class ProjectFileIndexer {
   /** Updates the index for a single project source file. */
   async updateFileIndex(
     filePath: string,
-    options: { force?: boolean; save?: boolean; modules?: boolean } = {}
+    options: { force?: boolean; save?: boolean; modules?: boolean; deferAliasExpansion?: boolean } = {}
   ): Promise<void> {
     try {
       if (!(await this.validateFileForIndexing(filePath))) {
@@ -82,6 +82,10 @@ export class ProjectFileIndexer {
         await this.processAndIndexElements(filePath, parsedElements, lastModified, hash);
       } else {
         this.handleNoElementsFound(filePath);
+      }
+
+      if (!options.deferAliasExpansion && exportAliasNamesChanged(cachedFile?.elements ?? [], parsedElements)) {
+        this.expandModules();
       }
 
       if (options.save !== false) {
@@ -252,6 +256,7 @@ export class ProjectFileIndexer {
     const elementData = new AngularElementData({
       path: importPath,
       name: importName,
+      exportAliases: parsed.exportAliases,
       type: parsed.type,
       originalSelector: parsed.selector,
       selectors: individualSelectors,
@@ -371,6 +376,9 @@ export class ProjectFileIndexer {
     // elements.
     const hadBundles = this.index.removeBundlesDeclaredIn(projectModulePath(this.projectRootPath, filePath));
     const hadModules = await this.reindexModulesDeclaredIn(filePath, { reread: false });
+    if (!hadModules && fileInfo?.elements.some((element) => element.exportAliases?.length)) {
+      this.expandModules();
+    }
 
     this.removeSourceFileFromProject(filePath);
 
@@ -402,4 +410,12 @@ export class ProjectFileIndexer {
       }
     }
   }
+}
+
+/** Module expansion records the file and alias names. Component records own their targets. */
+function exportAliasNamesChanged(previous: ComponentInfo[], current: ComponentInfo[]): boolean {
+  const names = (elements: ComponentInfo[]) => new Set(elements.flatMap((element) => element.exportAliases ?? []));
+  const oldNames = names(previous);
+  const newNames = names(current);
+  return oldNames.size !== newNames.size || [...oldNames].some((name) => !newNames.has(name));
 }

@@ -92,6 +92,8 @@ export interface ModuleExportEntry {
   exports: Set<string>;
   /** The direct exports plus everything the modules among them export. Filled by expansion. */
   expanded?: Set<string>;
+  /** Local export aliases supplied by this module, qualified by their source files. */
+  expandedAliasExports?: ReadonlySet<string>;
   /**
    * For each exported name, where the declaring file got it. It is what lets transitive
    * expansion follow a re-exported module to the declaration that was actually
@@ -160,6 +162,44 @@ function holds(member: BundleMember, names: ReadonlySet<string>, absolutePath: s
  * relative path or an alias, and only for the names where that is in doubt.
  */
 export type SpecifierResolver = (fromFile: string, specifier: string) => string | undefined;
+
+interface ModuleAliasExpansion {
+  names: ReadonlySet<string>;
+  exports: Set<string>;
+}
+
+/** An export alias is only meaningful in its source file. */
+export function exportAliasKey(filePath: string, name: string): string {
+  return `${normalizePath(filePath)}\0${name}`;
+}
+
+function resolveExportOrigin(
+  entry: ModuleExportEntry,
+  origin: ModuleExportOrigin,
+  resolveSpecifier?: SpecifierResolver
+): string | undefined {
+  if (origin.absolutePath === undefined && origin.specifier && entry.absolutePath && resolveSpecifier) {
+    origin.absolutePath = resolveSpecifier(entry.absolutePath, origin.specifier);
+  }
+  return origin.absolutePath;
+}
+
+function collectLocalAliasExports(
+  entry: ModuleExportEntry,
+  name: string,
+  aliases: ModuleAliasExpansion | undefined,
+  resolveSpecifier: SpecifierResolver | undefined
+): void {
+  if (!aliases?.names.has(name)) {
+    return;
+  }
+  for (const origin of entry.origins?.get(name) ?? []) {
+    const file = resolveExportOrigin(entry, origin, resolveSpecifier);
+    if (file) {
+      aliases.exports.add(exportAliasKey(file, name));
+    }
+  }
+}
 
 /**
  * How the file under analysis names a module, so an ambiguous name selects one declaration.
@@ -661,13 +701,16 @@ export class AngularElementIndex {
    * @param moduleName The name of the module being processed.
    * @param entry The declaration of that module whose exports are being expanded.
    * @param visited Declarations already expanded in this pass, to prevent infinite recursion.
+   * @param resolveSpecifier Resolves the origins of re-exported names.
+   * @param aliases Collects qualified aliases alongside the existing name-based exports.
    * @returns A Set containing all direct and transitive exports.
    */
   public expandModuleExports(
     moduleName: string,
     entry: ModuleExportEntry,
     visited: Set<string>,
-    resolveSpecifier?: SpecifierResolver
+    resolveSpecifier?: SpecifierResolver,
+    aliases?: ModuleAliasExpansion
   ): Set<string> {
     // Protect against circular dependencies. Two declarations of one name are two
     // different modules, so the guard is keyed by both.
@@ -683,6 +726,7 @@ export class AngularElementIndex {
     for (const exportedItem of entry.exports) {
       // Always add the item itself
       result.add(exportedItem);
+      collectLocalAliasExports(entry, exportedItem, aliases, resolveSpecifier);
 
       const nested = this.getModuleEntries(exportedItem);
       if (!nested) {
@@ -691,7 +735,7 @@ export class AngularElementIndex {
 
       // If the exported item is a module, recursively expand its exports
       for (const nestedEntry of this.reexportedEntries(entry, exportedItem, nested, resolveSpecifier)) {
-        for (const item of this.expandModuleExports(exportedItem, nestedEntry, visited, resolveSpecifier)) {
+        for (const item of this.expandModuleExports(exportedItem, nestedEntry, visited, resolveSpecifier, aliases)) {
           result.add(item);
         }
       }
@@ -753,12 +797,7 @@ export class AngularElementIndex {
         // A re-exported project module is imported by a relative path or an alias, which
         // is never one of the keys. Its file is: resolve it, once, and keep the answer on
         // the origin so a later expansion does not ask TypeScript again.
-        resolveAbsolutePath: () => {
-          if (origin.absolutePath === undefined && origin.specifier && parent.absolutePath && resolveSpecifier) {
-            origin.absolutePath = resolveSpecifier(parent.absolutePath, origin.specifier);
-          }
-          return origin.absolutePath;
-        },
+        resolveAbsolutePath: () => resolveExportOrigin(parent, origin, resolveSpecifier),
       },
       // This module named the one it re-exported. Another module that merely shares the
       // name is not it, however alone it stands in the index.

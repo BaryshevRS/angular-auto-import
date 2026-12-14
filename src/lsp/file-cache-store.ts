@@ -41,8 +41,10 @@ import { type CoreLogger, silentLogger } from "../core/logging";
  * declaration gives it. An older cache is not wrong about them, it is silent — and
  * silence is indistinguishable from an element that declares none, so it is discarded
  * rather than reused and quietly believed.
+ *
+ * 8: project elements record their local value export aliases.
  */
-export const CACHE_SCHEMA_VERSION = 7;
+export const CACHE_SCHEMA_VERSION = 8;
 
 /** What a cached file must still agree with to be reused. */
 export type CacheFingerprint = Record<string, string>;

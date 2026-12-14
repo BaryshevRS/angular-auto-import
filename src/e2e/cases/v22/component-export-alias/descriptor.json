@@ -1,0 +1,8 @@
+{
+  "case": "component-export-alias",
+  "componentPath": "apps/angular-demo/src/app/component-export-alias/chip.component.ts",
+  "templatePath": "apps/angular-demo/src/app/component-export-alias/chip.component.html",
+  "preserveImports": true,
+  "diagnostics": [],
+  "quickfixes": []
+}

@@ -87,12 +87,13 @@ export class AngularSourceReader {
 
   private extractElementsFromSourceFile(sourceFile: SourceFile, filePath: string, content: string): ComponentInfo[] {
     const elements: ComponentInfo[] = [];
-    const classes = sourceFile.getClasses();
+    const exportAliases = localExportAliases(sourceFile);
 
-    for (const classDeclaration of classes) {
+    for (const classDeclaration of sourceFile.getClasses()) {
       try {
         const elementInfo = this.extractAngularElementInfo(classDeclaration, filePath, content);
         if (elementInfo) {
+          elementInfo.exportAliases = exportAliases.get(elementInfo.name);
           elements.push(elementInfo);
         }
       } catch (classError) {
@@ -481,4 +482,25 @@ export class AngularSourceReader {
 
     return literal.getLiteralText();
   }
+}
+
+/** Local aliases are a second export of a declaration in this file. */
+function localExportAliases(sourceFile: SourceFile): Map<string, string[]> {
+  const aliases = new Map<string, string[]>();
+  for (const declaration of sourceFile.getExportDeclarations()) {
+    if (declaration.isTypeOnly() || declaration.getModuleSpecifier()) {
+      continue;
+    }
+    for (const specifier of declaration.getNamedExports()) {
+      const alias = specifier.getAliasNode()?.getText();
+      const name = specifier.getName();
+      if (!alias || alias === name || specifier.isTypeOnly()) {
+        continue;
+      }
+      const names = aliases.get(name) ?? [];
+      names.push(alias);
+      aliases.set(name, names);
+    }
+  }
+  return aliases;
 }

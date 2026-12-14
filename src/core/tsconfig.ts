@@ -18,7 +18,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { createPathsMatcher, type getTsconfig, parseTsconfig } from "get-tsconfig";
-import { ts } from "ts-morph";
+import { Node, type Project, type Symbol as TypeScriptSymbol, ts } from "ts-morph";
 import type { AliasTarget, ProcessedTsConfig } from "../types/tsconfig";
 import { getRelativeFilePath, isPathInside, normalizePath, switchFileType } from "../utils/path";
 import { type CoreLogger, silentLogger } from "./logging";
@@ -33,6 +33,16 @@ import type { ImportModuleSpecifierPreference } from "./settings";
  * @internal
  */
 const WILDCARD_PLACEHOLDER = "__angular_auto_import_wildcard__";
+
+interface ImportedClass {
+  name: string;
+  project: Project;
+}
+
+interface DirectoryEntryPoint {
+  directory: string;
+  canUse(specifier: string): boolean;
+}
 
 /**
  * Represents a node in a Trie data structure for storing path aliases.
@@ -315,7 +325,10 @@ function ancestorAtDepth(absolutePath: string, depth: number): string {
  * resolver per root, and disposing that root drops only its entries.
  */
 export class TsConfigResolver {
-  private readonly tsConfigCache: Map<string, ProcessedTsConfig | null> = new Map();
+  private readonly tsConfigCache = new Map<
+    string,
+    (ProcessedTsConfig & { compilerOptions: ts.CompilerOptions }) | null
+  >();
   private readonly trieCache: Map<string, PathAliasTrie | null> = new Map();
   private readonly logger: CoreLogger;
 
@@ -386,12 +399,25 @@ export class TsConfigResolver {
       const paths = config.compilerOptions?.paths || {};
       const aliasTargets = resolveAliasTargets(tsconfigResult.path, config, this.logger);
 
-      const processedConfig: ProcessedTsConfig = {
+      const processedConfig = {
         absoluteBaseUrl,
         paths,
         aliasTargets,
         aliasRoots: aliasRootDirectories(aliasTargets),
         sourceFilePath: tsconfigResult.path,
+        compilerOptions:
+          ts.getParsedCommandLineOfConfigFile(
+            tsconfigResult.path,
+            {},
+            {
+              ...ts.sys,
+              // Module resolution needs the inherited options, not the list of project sources.
+              readDirectory: () => [],
+              onUnRecoverableConfigFileDiagnostic: (diagnostic) => {
+                this.logger.warn(ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"));
+              },
+            }
+          )?.options ?? {},
       };
       this.tsConfigCache.set(cacheKey, processedConfig);
 
@@ -413,13 +439,16 @@ export class TsConfigResolver {
    * @param absoluteTargetModulePathNoExt Absolute path to the file to be imported, without extension.
    * @param absoluteCurrentFilePath Absolute path to the file where the import will be added.
    * @param projectRoot The root directory of the current project.
+   * @param preference The editor's module specifier preference.
+   * @param importedClass The named class a directory entry point must expose, resolved in the project's TS config.
    * @returns A string for the import statement (e.g., '@app/components/my-comp' or '../../my-comp').
    */
   async resolveImportPath(
     absoluteTargetModulePathNoExt: string,
     absoluteCurrentFilePath: string,
     projectRoot: string,
-    preference: ImportModuleSpecifierPreference = "non-relative"
+    preference: ImportModuleSpecifierPreference = "non-relative",
+    importedClass?: ImportedClass
   ): Promise<string> {
     // Handle empty target path
     if (!absoluteTargetModulePathNoExt || absoluteTargetModulePathNoExt.trim() === "") {
@@ -427,8 +456,21 @@ export class TsConfigResolver {
     }
 
     const trie = await this.getOrCreateTrie(projectRoot);
-    const relativePath = getRelativeFilePath(absoluteCurrentFilePath, absoluteTargetModulePathNoExt);
-
+    const hasClassExport = importedClass
+      ? (indexFile: string) => exportsClass(importedClass, indexFile, absoluteTargetModulePathNoExt)
+      : undefined;
+    const entryPoint = this.findDirectoryEntryPoint(
+      absoluteTargetModulePathNoExt,
+      absoluteCurrentFilePath,
+      this.tsConfigCache.get(projectRoot)?.compilerOptions ?? {},
+      hasClassExport
+    );
+    const relativePath = relativeImportPath(
+      absoluteCurrentFilePath,
+      absoluteTargetModulePathNoExt,
+      preference,
+      entryPoint
+    );
     if (preference === "relative") {
       return relativePath;
     }
@@ -437,7 +479,17 @@ export class TsConfigResolver {
     // A `paths` entry pointing outside is not an accident to be guarded against: it is
     // how a monorepo says a library belongs to this project's compilation, and the
     // specifier it gives is the only correct way to import across that boundary.
-    const aliasMatch = this.findAliasMatch(trie, absoluteTargetModulePathNoExt, absoluteCurrentFilePath, relativePath);
+    const directMatch = trie?.findLongestPrefixMatch(absoluteTargetModulePathNoExt);
+    const directoryMatch = directMatch?.isBarrel === false ? directoryAlias(trie, entryPoint) : undefined;
+    const aliasMatch =
+      directoryMatch ??
+      this.findAliasMatch(
+        directMatch,
+        absoluteTargetModulePathNoExt,
+        absoluteCurrentFilePath,
+        relativePath,
+        hasClassExport
+      );
     if (aliasMatch) {
       return selectImportPath(
         aliasMatch,
@@ -455,6 +507,42 @@ export class TsConfigResolver {
     // machine only. A target outside the root is usually a library an alias whose `*`
     // sits mid-path maps in, which leaves the trie no specifier to rebuild.
     return relativePath;
+  }
+
+  private findDirectoryEntryPoint(
+    target: string,
+    currentFile: string,
+    compilerOptions: ts.CompilerOptions,
+    hasClassExport: ((indexFile: string) => boolean) | undefined
+  ): DirectoryEntryPoint | undefined {
+    const directory = path.dirname(target);
+    if (!hasClassExport || isInsideMatchedAliasRoot(currentFile, directory)) {
+      return undefined;
+    }
+
+    const resolveSpecifier = (specifier: string, fromFile: string) => {
+      const mode = ts.getImpliedNodeFormatForFile(fromFile, undefined, ts.sys, compilerOptions);
+      return ts.resolveModuleName(specifier, fromFile, compilerOptions, ts.sys, undefined, undefined, mode)
+        .resolvedModule?.resolvedFileName;
+    };
+    if (!this.barrelReExportsTarget(directory, target, new Set(), 0, resolveSpecifier)) {
+      return undefined;
+    }
+
+    const indexFile = path.join(directory, "index.ts");
+    let matchesClass: boolean | undefined;
+    return {
+      directory,
+      canUse(specifier) {
+        const resolved = resolveSpecifier(specifier, currentFile);
+        if (!resolved || !sameResolvedFile(resolved, indexFile)) {
+          return false;
+        }
+        // An explicit export can shadow a name forwarded by a value star export.
+        matchesClass ??= hasClassExport(indexFile);
+        return matchesClass;
+      },
+    };
   }
 
   /**
@@ -515,16 +603,12 @@ export class TsConfigResolver {
 
   /** @internal */
   private findAliasMatch(
-    trie: PathAliasTrie | null,
+    match: ReturnType<PathAliasTrie["findLongestPrefixMatch"]> | undefined,
     absoluteTargetModulePathNoExt: string,
     absoluteCurrentFilePath: string,
-    relativePath: string
+    relativePath: string,
+    hasClassExport?: (indexFile: string) => boolean
   ): string | null {
-    if (!trie) {
-      return null;
-    }
-
-    const match = trie.findLongestPrefixMatch(absoluteTargetModulePathNoExt);
     if (!match) {
       return null;
     }
@@ -540,16 +624,18 @@ export class TsConfigResolver {
       // path instead of producing a broken import. Exact-file aliases (no `index.ts`
       // at the matched root, e.g. `@deep-alias`) are always used as-is.
       const absoluteMatchedRoot = match.matchedRootPath;
-      const hasBarrelIndex = fs.existsSync(path.join(absoluteMatchedRoot, "index.ts"));
+      const indexFile = path.join(absoluteMatchedRoot, "index.ts");
+      const hasBarrelIndex = fs.existsSync(indexFile);
       if (hasBarrelIndex && !this.barrelReExportsTarget(absoluteMatchedRoot, absoluteTargetModulePathNoExt)) {
+        return relativePath;
+      }
+      if (hasBarrelIndex && hasClassExport && !hasClassExport(indexFile)) {
         return relativePath;
       }
 
       return match.importPath;
     }
 
-    // For non-barrel (wildcard) aliases, always prefer aliases over relative paths
-    // according to the configured priority which expects clean imports
     return match.importPath;
   }
 
@@ -560,13 +646,15 @@ export class TsConfigResolver {
    * @param absoluteTargetModulePathNoExt Absolute path to the target module, without extension.
    * @param visited Set of already-inspected barrels, guarding against import cycles.
    * @param depth Current recursion depth, bounded to avoid runaway traversals.
+   * @param resolveSpecifier Validates each hop when shortening an existing import candidate. Only value star exports can forward the whole file.
    * @internal
    */
   private barrelReExportsTarget(
     barrelDir: string,
     absoluteTargetModulePathNoExt: string,
     visited: Set<string> = new Set(),
-    depth = 0
+    depth = 0,
+    resolveSpecifier?: (specifier: string, fromFile: string) => string | undefined
   ): boolean {
     if (depth > 10) {
       return false;
@@ -591,27 +679,104 @@ export class TsConfigResolver {
       return false;
     }
 
-    for (const specifier of extractReExportSpecifiers(content)) {
-      // Only relative re-exports can point back to a file inside the project.
-      if (!specifier.startsWith(".")) {
+    const resolve =
+      resolveSpecifier ??
+      ((specifier) => explicitAliasReExportPath(specifier, barrelDir, absoluteTargetModulePathNoExt));
+    const sameFile = resolveSpecifier ? sameResolvedFile : pathsEqual;
+    for (const specifier of extractReExportSpecifiers(content, resolveSpecifier !== undefined)) {
+      const resolved = resolve(specifier, indexFile);
+      if (!resolved) {
         continue;
       }
-
-      const resolved = path.resolve(barrelDir, specifier);
-      if (pathsEqual(resolved, absoluteTargetModulePathNoExt)) {
+      if (sameFile(switchFileType(resolved, ""), absoluteTargetModulePathNoExt)) {
         return true;
       }
-
-      // Directory re-export (e.g. `export * from './pipes'`): recurse into its barrel.
-      if (fs.existsSync(path.join(resolved, "index.ts"))) {
-        if (this.barrelReExportsTarget(resolved, absoluteTargetModulePathNoExt, visited, depth + 1)) {
-          return true;
-        }
+      if (
+        path.basename(resolved) === "index.ts" &&
+        this.barrelReExportsTarget(
+          path.dirname(resolved),
+          absoluteTargetModulePathNoExt,
+          visited,
+          depth + 1,
+          resolveSpecifier
+        )
+      ) {
+        return true;
       }
     }
 
     return false;
   }
+}
+
+function relativeImportPath(
+  currentFile: string,
+  target: string,
+  preference: ImportModuleSpecifierPreference,
+  entryPoint: DirectoryEntryPoint | undefined
+): string {
+  if (entryPoint && preference !== "non-relative") {
+    const shorter = getRelativeFilePath(currentFile, entryPoint.directory);
+    if (entryPoint.canUse(shorter)) {
+      return shorter;
+    }
+  }
+  return getRelativeFilePath(currentFile, target);
+}
+
+function directoryAlias(trie: PathAliasTrie | null, entryPoint: DirectoryEntryPoint | undefined): string | undefined {
+  if (!entryPoint) {
+    return undefined;
+  }
+  const match = trie?.findLongestPrefixMatch(entryPoint.directory);
+  return match && !match.isBarrel && entryPoint.canUse(match.importPath) ? match.importPath : undefined;
+}
+
+function exportsClass(importedClass: ImportedClass, indexFile: string, target: string): boolean {
+  const { name, project } = importedClass;
+  const sourceFile = project.getSourceFile(indexFile) ?? project.addSourceFileAtPathIfExists(indexFile);
+  const exported = sourceFile?.getExportSymbols().find((symbol) => symbol.getName() === name);
+  const declaration = valueDeclaration(exported);
+  return (
+    Node.isClassDeclaration(declaration) &&
+    declaration.getName() === name &&
+    sameResolvedFile(switchFileType(declaration.getSourceFile().getFilePath(), ""), target)
+  );
+}
+
+function valueDeclaration(exported: TypeScriptSymbol | undefined): Node | undefined {
+  const visited = new Set<TypeScriptSymbol>();
+  let symbol = exported;
+  while (symbol && !visited.has(symbol)) {
+    visited.add(symbol);
+    if (symbol.getDeclarations().some(isTypeOnlySpecifier)) {
+      return undefined;
+    }
+    if (!symbol.isAlias()) {
+      return symbol.getValueDeclaration();
+    }
+    symbol = symbol.getImmediatelyAliasedSymbol();
+  }
+  return undefined;
+}
+
+function isTypeOnlySpecifier(declaration: Node): boolean {
+  if (Node.isExportSpecifier(declaration)) {
+    return declaration.isTypeOnly() || declaration.getExportDeclaration().isTypeOnly();
+  }
+  if (Node.isImportSpecifier(declaration)) {
+    return declaration.isTypeOnly() || (declaration.getImportDeclaration().getImportClause()?.isTypeOnly() ?? false);
+  }
+  return Node.isImportClause(declaration) && declaration.isTypeOnly();
+}
+
+/** Preserves the existing search for an alias explicitly mapped to a barrel. */
+function explicitAliasReExportPath(specifier: string, barrelDir: string, target: string): string | undefined {
+  if (!specifier.startsWith(".")) {
+    return undefined;
+  }
+  const resolved = path.resolve(barrelDir, specifier);
+  return pathsEqual(resolved, target) ? `${resolved}.ts` : path.join(resolved, "index.ts");
 }
 
 /**
@@ -704,6 +869,11 @@ function pathsEqual(a: string, b: string): boolean {
   return normalizePath(a).toLowerCase() === normalizePath(b).toLowerCase();
 }
 
+/** Compares compiler-resolved paths using the filesystem case rules TypeScript uses. */
+function sameResolvedFile(a: string, b: string): boolean {
+  return ts.sys.useCaseSensitiveFileNames ? normalizePath(a) === normalizePath(b) : pathsEqual(a, b);
+}
+
 /**
  * The module specifiers of every `export ... from '...'` in a barrel's source:
  * `export *`, `export * as ns`, and named or `type` re-exports.
@@ -713,13 +883,14 @@ function pathsEqual(a: string, b: string): boolean {
  * barrel for a file it does not export — an import that does not compile.
  * @internal
  */
-function extractReExportSpecifiers(content: string): string[] {
+function extractReExportSpecifiers(content: string, exportStarsOnly = false): string[] {
   const source = ts.createSourceFile("index.ts", content, ts.ScriptTarget.Latest, false, ts.ScriptKind.TS);
   const specifiers: string[] = [];
 
   for (const statement of source.statements) {
     if (
       ts.isExportDeclaration(statement) &&
+      (!exportStarsOnly || (!statement.isTypeOnly && statement.exportClause === undefined)) &&
       statement.moduleSpecifier !== undefined &&
       ts.isStringLiteral(statement.moduleSpecifier)
     ) {

@@ -284,7 +284,7 @@ export class CodeActionHandler {
         element,
         routed.componentFilePath,
         routed.runtime.rootPath,
-        (modulePath, fromFile) => routed.runtime.resolveImportPath(modulePath, fromFile)
+        routed.runtime.resolveImportPath.bind(routed.runtime)
       );
     } catch (error) {
       this.logger.debug(`[CodeActions] Could not resolve an import path for ${element.name}: ${String(error)}`);

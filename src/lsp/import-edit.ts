@@ -121,9 +121,7 @@ export class ImportEditPlanner {
       elements,
       project: runtime.indexer.project,
       resolveImportPath: (element) =>
-        resolveElementImportPath(element, filePath, runtime.rootPath, (modulePath, fromFile) =>
-          runtime.resolveImportPath(modulePath, fromFile)
-        ),
+        resolveElementImportPath(element, filePath, runtime.rootPath, runtime.resolveImportPath.bind(runtime)),
       formatting,
       logger: this.logger,
     });

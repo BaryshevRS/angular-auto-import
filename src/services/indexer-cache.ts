@@ -260,6 +260,7 @@ export class IndexerCache {
     const elementData = new AngularElementData({
       path: value.path,
       name: value.name,
+      exportAliases: value.exportAliases,
       type: value.type,
       originalSelector: value.originalSelector,
       selectors: await parseAngularSelector(value.originalSelector),

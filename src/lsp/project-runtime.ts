@@ -258,13 +258,15 @@ export class ProjectRuntime {
    * Resolves an absolute module path to the import specifier to write for this project.
    * @param targetModulePathNoExt Absolute path of the module to import, without extension.
    * @param currentFilePath Absolute path of the file the import is added to.
+   * @param exportName Name written in the import statement.
    */
-  resolveImportPath(targetModulePathNoExt: string, currentFilePath: string): Promise<string> {
+  resolveImportPath(targetModulePathNoExt: string, currentFilePath: string, exportName?: string): Promise<string> {
     return this.tsConfigResolver.resolveImportPath(
       targetModulePathNoExt,
       currentFilePath,
       this.rootPath,
-      this.importModuleSpecifierPreference()
+      this.importModuleSpecifierPreference(),
+      exportName ? { name: exportName, project: this.indexer.project } : undefined
     );
   }
 

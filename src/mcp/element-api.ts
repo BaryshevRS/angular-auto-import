@@ -225,7 +225,10 @@ async function importSpecifier(element: AngularElementData, request: ElementApiR
     return element.path;
   }
 
-  return resolveElementImportPath(element, request.fromFile, request.runtime.rootPath, (modulePath, fromFile) =>
-    request.runtime.resolveImportPath(modulePath, fromFile)
+  return resolveElementImportPath(
+    element,
+    request.fromFile,
+    request.runtime.rootPath,
+    request.runtime.resolveImportPath.bind(request.runtime)
   );
 }

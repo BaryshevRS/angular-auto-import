@@ -32,6 +32,22 @@ interface CaseRunContext {
 
 const CASES: CaseConfig[] = [
   {
+    // The exported component is renamed, while its module imports that alias.
+    // Both selectors belong to the same component and are available through the module.
+    name: "component-export-alias",
+    componentPath: "apps/angular-demo/src/app/component-export-alias/chip.component.ts",
+    templatePath: "apps/angular-demo/src/app/component-export-alias/chip.component.html",
+    preserveImports: true,
+    expectedDiagnostics: 0,
+  },
+  {
+    name: "component-export-alias-direct",
+    componentPath: "apps/angular-demo/src/app/component-export-alias/direct.component.ts",
+    templatePath: "apps/angular-demo/src/app/component-export-alias/direct.component.html",
+    preserveImports: true,
+    expectedDiagnostics: 0,
+  },
+  {
     // Regression for https://github.com/ngx-rock/vscode-angular-auto-import/issues/33
     // `translate` pipe provided via TranslateModule must NOT be flagged when the
     // module is present in the standalone component's imports array.
@@ -54,6 +70,14 @@ const CASES: CaseConfig[] = [
     name: "pipe-lookalikes",
     componentPath: "apps/angular-demo/src/app/pipe-lookalikes/pipe-lookalikes.component.ts",
     templatePath: "apps/angular-demo/src/app/pipe-lookalikes/pipe-lookalikes.component.html",
+  },
+  {
+    // A wildcard alias covers component entry points as well as their internal files.
+    // The quick fix must use the component's barrel, as in ng-uikit.
+    name: "wildcard-component-entry",
+    componentPath: "apps/angular-demo/src/app/wildcard-component-entry/wildcard-component-entry.component.ts",
+    templatePath: "apps/angular-demo/src/app/wildcard-component-entry/wildcard-component-entry.component.html",
+    expectedDiagnostics: 2,
   },
   {
     // Regression for https://github.com/BaryshevRS/angular-auto-import/issues/35: what a

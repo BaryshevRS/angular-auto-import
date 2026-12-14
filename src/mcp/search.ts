@@ -203,8 +203,11 @@ async function describe(element: AngularElementData, used: number, request: Sear
     // the root, and handing that over is handing over something that does not compile.
     importFrom: element.isExternal
       ? element.path
-      : await resolveElementImportPath(element, request.fromFile, request.runtime.rootPath, (modulePath, fromFile) =>
-          request.runtime.resolveImportPath(modulePath, fromFile)
+      : await resolveElementImportPath(
+          element,
+          request.fromFile,
+          request.runtime.rootPath,
+          request.runtime.resolveImportPath.bind(request.runtime)
         ),
   };
 
