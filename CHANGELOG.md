@@ -4,6 +4,13 @@ All notable changes to the "angular-auto-import" extension will be documented in
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [3.3.1](https://github.com/BaryshevRS/angular-auto-import/compare/3.3.0...3.3.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* resolve Angular export aliases and component entry points ([0d86ec5](https://github.com/BaryshevRS/angular-auto-import/commit/0d86ec5b6beea6b8469511e39bad08a46adf42d3))
+
 ## [3.3.0](https://github.com/BaryshevRS/angular-auto-import/compare/3.2.0...3.3.0) (2026-11-01)
 
 
